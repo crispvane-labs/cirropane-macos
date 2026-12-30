@@ -3,10 +3,11 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
     @Bindable var store: AppSettingsStore
 
     @State private var selectedFilter: PresetFilter = .all
-    @State private var showQuickAppearance = false
     @State private var showGPSConsent = false
     @State private var locationService = LocationService()
     @State private var cityQuery = ""
@@ -36,11 +37,6 @@ struct ContentView: View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 16) {
                 headerBar
-
-                if showQuickAppearance {
-                    quickAppearanceCard
-                }
-
                 statusCard
                 weatherSyncCard
                 filterSection
@@ -51,7 +47,7 @@ struct ContentView: View {
         }
         .background(palette.background)
         .foregroundStyle(palette.foreground)
-        .background(WindowFramePersistenceBridge(store: store))
+        .background(WindowFramePersistenceBridge(store: store, windowKey: "main"))
     }
 
     private var headerBar: some View {
@@ -66,14 +62,20 @@ struct ContentView: View {
             }
             Spacer(minLength: 8)
             Button {
-                showQuickAppearance.toggle()
+                if store.isSettingsWindowVisible {
+                    store.isSettingsWindowVisible = false
+                    dismissWindow(id: "settings")
+                } else {
+                    store.isSettingsWindowVisible = true
+                    openWindow(id: "settings")
+                }
             } label: {
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: 18, weight: .semibold))
-                    .accessibilityLabel("Toggle Settings")
+                    .accessibilityLabel("Toggle Settings window")
             }
-            .buttonStyle(MonochromeButtonStyle(isSelected: showQuickAppearance))
-            .help("Toggle Switch Light/Dark modes")
+            .buttonStyle(MonochromeButtonStyle(isSelected: store.isSettingsWindowVisible))
+            .help("Hide or unhide Settings window")
         }
         .padding(.bottom, 12)
         .overlay(alignment: .bottom) {
@@ -81,29 +83,6 @@ struct ContentView: View {
                 .fill(palette.border)
                 .frame(height: 2)
         }
-    }
-
-    private var quickAppearanceCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Switch Light/Dark modes")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(palette.foreground)
-            HStack(spacing: 10) {
-                ForEach(AppearanceMode.allCases) { mode in
-                    let isActive = store.appearanceMode == mode
-                    Button(tickPrefixed(mode.displayTitle, isSelected: isActive)) {
-                        store.appearanceMode = mode
-                    }
-                    .buttonStyle(MonochromeButtonStyle(isSelected: isActive))
-                }
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(palette.border, lineWidth: 2)
-        )
     }
 
     private var statusCard: some View {
@@ -407,61 +386,3 @@ struct ContentView: View {
     }
 }
 
-/// Persists and restores exact window size and multi-monitor position across restarts and reboots.
-private struct WindowFramePersistenceBridge: NSViewRepresentable {
-    let store: AppSettingsStore
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            guard let window = view.window else { return }
-            context.coordinator.attach(to: window, store: store)
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    @MainActor
-    final class Coordinator: NSObject {
-        nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
-        private var didRestore = false
-
-        func attach(to window: NSWindow, store: AppSettingsStore) {
-            guard !didRestore else { return }
-            didRestore = true
-
-            if let saved = store.loadSavedWindowFrame() {
-                let onVisibleScreen = NSScreen.screens.contains { $0.visibleFrame.intersects(saved) }
-                if onVisibleScreen {
-                    window.setFrame(saved, display: true)
-                } else if let mainVisible = NSScreen.main?.visibleFrame {
-                    let clampedWidth = min(saved.width, mainVisible.width)
-                    let clampedHeight = min(saved.height, mainVisible.height)
-                    let originX = mainVisible.midX - clampedWidth / 2
-                    let originY = mainVisible.midY - clampedHeight / 2
-                    window.setFrame(NSRect(x: originX, y: originY, width: clampedWidth, height: clampedHeight), display: true)
-                }
-            }
-
-            let center = NotificationCenter.default
-            for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification] {
-                let token = center.addObserver(forName: name, object: window, queue: .main) { [weak window] _ in
-                    MainActor.assumeIsolated {
-                        guard let frame = window?.frame else { return }
-                        store.saveWindowFrame(frame)
-                    }
-                }
-                observers.append(token)
-            }
-        }
-
-        deinit {
-            for token in observers {
-                NotificationCenter.default.removeObserver(token)
-            }
-        }
-    }
-}

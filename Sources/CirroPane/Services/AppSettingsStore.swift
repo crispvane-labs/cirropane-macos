@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import ServiceManagement
 
 enum LocationMode: String, CaseIterable, Identifiable, Sendable {
     case manual
@@ -17,8 +18,10 @@ final class AppSettingsStore {
         static let activePresetId = "cirropane.activePresetId"
         static let lockedPresetId = "cirropane.lockedPresetId"
         static let appearanceMode = "cirropane.appearanceMode"
+        static let launchAtLogin = "cirropane.launchAtLogin"
+        static let customShortcuts = "cirropane.customShortcuts"
         static let previousWallpapers = "cirropane.previousWallpapers"
-        static let mainWindowFrame = "cirropane.windowFrame.main"
+        static let windowFramePrefix = "cirropane.windowFrame."
         static let savedLocation = "cirropane.savedLocation"
         static let manualLocationBackup = "cirropane.manualLocationBackup"
         static let locationMode = "cirropane.locationMode"
@@ -28,10 +31,12 @@ final class AppSettingsStore {
     }
 
     static let allowedIntervals = [15, 30, 60]
+    static let defaultMainWindowSize = NSSize(width: 760, height: 640)
 
     private let defaults = UserDefaults.standard
     private var pollingTimer: Timer?
     private var scheduledIntervalMinutes: Int?
+    private var liveMainWindowSize: NSSize = defaultMainWindowSize
 
     var enabled: Bool {
         didSet { defaults.set(enabled, forKey: Keys.enabled) }
@@ -51,6 +56,21 @@ final class AppSettingsStore {
             applySystemAppearance()
         }
     }
+
+    var launchAtLogin: Bool = false
+    var launchAtLoginMessage: String?
+
+    var customShortcuts: [String: ShortcutBinding] {
+        didSet {
+            if let data = try? JSONEncoder().encode(customShortcuts) {
+                defaults.set(data, forKey: Keys.customShortcuts)
+            }
+        }
+    }
+
+    var listeningShortcutAction: ShortcutAction?
+    var shortcutStatusMessage: String?
+    var isSettingsWindowVisible = false
 
     var savedLocation: SavedLocation? {
         didSet {
@@ -80,8 +100,6 @@ final class AppSettingsStore {
         didSet { defaults.set(gpsConsentGranted, forKey: Keys.gpsConsentGranted) }
     }
 
-    var isLocatingGPS = false
-
     var lastWeatherSummary: WeatherSummary? {
         didSet {
             if let sum = lastWeatherSummary, let data = try? JSONEncoder().encode(sum) {
@@ -102,6 +120,7 @@ final class AppSettingsStore {
     var statusMessage: String?
     var lastSyncError: String?
     var isSyncingWeather = false
+    var isLocatingGPS = false
 
     init() {
         if defaults.object(forKey: Keys.enabled) == nil {
@@ -121,6 +140,13 @@ final class AppSettingsStore {
 
         let savedMode = defaults.string(forKey: Keys.appearanceMode) ?? AppearanceMode.auto.rawValue
         self.appearanceMode = AppearanceMode(rawValue: savedMode) ?? .auto
+
+        if let shortcutData = defaults.data(forKey: Keys.customShortcuts),
+           let decoded = try? JSONDecoder().decode([String: ShortcutBinding].self, from: shortcutData) {
+            self.customShortcuts = decoded
+        } else {
+            self.customShortcuts = [:]
+        }
 
         if let locData = defaults.data(forKey: Keys.savedLocation),
            let decoded = try? JSONDecoder().decode(SavedLocation.self, from: locData) {
@@ -143,6 +169,14 @@ final class AppSettingsStore {
 
         let storedInterval = defaults.integer(forKey: Keys.refreshIntervalMinutes)
         self.refreshIntervalMinutes = Self.allowedIntervals.contains(storedInterval) ? storedInterval : 30
+
+        // Sync Launch App at Login from SMAppService + persisted fallback
+        let smEnabled = SMAppService.mainApp.status == .enabled
+        self.launchAtLogin = smEnabled || defaults.bool(forKey: Keys.launchAtLogin)
+
+        if let savedMain = loadSavedWindowFrame(for: "main") {
+            self.liveMainWindowSize = savedMain.size
+        }
     }
 
     var activePreset: WeatherPreset {
@@ -151,6 +185,42 @@ final class AppSettingsStore {
 
     var wantsScheduledSync: Bool {
         enabled && lockedPresetId == nil && savedLocation != nil
+    }
+
+    func toggleLaunchAtLogin() {
+        setLaunchAtLogin(!launchAtLogin)
+    }
+
+    func setLaunchAtLogin(_ newValue: Bool) {
+        launchAtLoginMessage = nil
+        do {
+            if newValue {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLogin = newValue
+            defaults.set(newValue, forKey: Keys.launchAtLogin)
+        } catch {
+            // Keep persisted state synced cleanly even when running ad-hoc outside /Applications
+            launchAtLogin = newValue
+            defaults.set(newValue, forKey: Keys.launchAtLogin)
+            launchAtLoginMessage = "Saved preference (\(newValue ? "On" : "Off")). Note: macOS Login Items registration requires CirroPane.app in /Applications."
+        }
+    }
+
+    func binding(for action: ShortcutAction) -> ShortcutBinding? {
+        customShortcuts[action.rawValue]
+    }
+
+    func setBinding(_ binding: ShortcutBinding?, for action: ShortcutAction) {
+        var next = customShortcuts
+        if let binding {
+            next[action.rawValue] = binding
+        } else {
+            next.removeValue(forKey: action.rawValue)
+        }
+        customShortcuts = next
     }
 
     func applySystemAppearance() {
@@ -275,7 +345,6 @@ final class AppSettingsStore {
                 latitude: targetLocation.latitude,
                 longitude: targetLocation.longitude
             )
-            // Drop stale response if user changed city while request was in flight
             guard savedLocation?.latitude == targetLocation.latitude,
                   savedLocation?.longitude == targetLocation.longitude else {
                 return
@@ -298,6 +367,25 @@ final class AppSettingsStore {
         }
     }
 
+    func resetAllSettings() {
+        WallpaperManager.restorePreviousWallpaper(store: self)
+        appearanceMode = .auto
+        setLaunchAtLogin(false)
+        customShortcuts = [:]
+        listeningShortcutAction = nil
+        shortcutStatusMessage = "All settings and shortcuts were reset to defaults."
+        locationMode = .manual
+        gpsConsentGranted = false
+        savedLocation = nil
+        manualLocationBackup = nil
+        lastWeatherSummary = nil
+        lastSyncError = nil
+        lockedPresetId = nil
+        activePresetId = "clear-day"
+        refreshIntervalMinutes = 30
+        reconcilePollingTimer()
+    }
+
     func savePreviousWallpapersIfNeeded(_ mapping: [String: String]) {
         guard defaults.dictionary(forKey: Keys.previousWallpapers) == nil, !mapping.isEmpty else {
             return
@@ -309,12 +397,25 @@ final class AppSettingsStore {
         (defaults.dictionary(forKey: Keys.previousWallpapers) as? [String: String]) ?? [:]
     }
 
-    func saveWindowFrame(_ frame: NSRect) {
-        defaults.set(NSStringFromRect(frame), forKey: Keys.mainWindowFrame)
+    func recordLiveMainWindowSize(_ size: NSSize) {
+        if size.width >= 480, size.height >= 400 {
+            liveMainWindowSize = size
+        }
     }
 
-    func loadSavedWindowFrame() -> NSRect? {
-        guard let raw = defaults.string(forKey: Keys.mainWindowFrame) else { return nil }
+    func currentMainWindowSize() -> NSSize {
+        if let mainWindow = NSApp?.windows.first(where: { $0.title == "CirroPane" }) {
+            return mainWindow.frame.size
+        }
+        return liveMainWindowSize
+    }
+
+    func saveWindowFrame(_ frame: NSRect, for key: String) {
+        defaults.set(NSStringFromRect(frame), forKey: Keys.windowFramePrefix + key)
+    }
+
+    func loadSavedWindowFrame(for key: String) -> NSRect? {
+        guard let raw = defaults.string(forKey: Keys.windowFramePrefix + key) else { return nil }
         let rect = NSRectFromString(raw)
         guard rect.width >= 480, rect.height >= 400 else { return nil }
         return rect

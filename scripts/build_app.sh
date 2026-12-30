@@ -54,6 +54,8 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocationUsageDescription</key>
+	<string>CirroPane uses your Mac's coarse location (rounded to 0.01 degrees, ~1.1 km) solely to fetch current local weather from Open-Meteo and update your static Desktop wallpaper.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

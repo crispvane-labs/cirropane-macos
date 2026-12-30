@@ -2,6 +2,13 @@ import AppKit
 import Foundation
 import Observation
 
+enum LocationMode: String, CaseIterable, Identifiable, Sendable {
+    case manual
+    case gps
+
+    var id: String { rawValue }
+}
+
 @MainActor
 @Observable
 final class AppSettingsStore {
@@ -13,6 +20,9 @@ final class AppSettingsStore {
         static let previousWallpapers = "cirropane.previousWallpapers"
         static let mainWindowFrame = "cirropane.windowFrame.main"
         static let savedLocation = "cirropane.savedLocation"
+        static let manualLocationBackup = "cirropane.manualLocationBackup"
+        static let locationMode = "cirropane.locationMode"
+        static let gpsConsentGranted = "cirropane.gpsConsentGranted"
         static let lastWeatherSummary = "cirropane.lastWeatherSummary"
         static let refreshIntervalMinutes = "cirropane.refreshIntervalMinutes"
     }
@@ -51,6 +61,26 @@ final class AppSettingsStore {
             }
         }
     }
+
+    var manualLocationBackup: SavedLocation? {
+        didSet {
+            if let loc = manualLocationBackup, let data = try? JSONEncoder().encode(loc) {
+                defaults.set(data, forKey: Keys.manualLocationBackup)
+            } else {
+                defaults.removeObject(forKey: Keys.manualLocationBackup)
+            }
+        }
+    }
+
+    var locationMode: LocationMode {
+        didSet { defaults.set(locationMode.rawValue, forKey: Keys.locationMode) }
+    }
+
+    var gpsConsentGranted: Bool {
+        didSet { defaults.set(gpsConsentGranted, forKey: Keys.gpsConsentGranted) }
+    }
+
+    var isLocatingGPS = false
 
     var lastWeatherSummary: WeatherSummary? {
         didSet {
@@ -96,6 +126,15 @@ final class AppSettingsStore {
            let decoded = try? JSONDecoder().decode(SavedLocation.self, from: locData) {
             self.savedLocation = decoded
         }
+
+        if let backupData = defaults.data(forKey: Keys.manualLocationBackup),
+           let decoded = try? JSONDecoder().decode(SavedLocation.self, from: backupData) {
+            self.manualLocationBackup = decoded
+        }
+
+        let rawLocMode = defaults.string(forKey: Keys.locationMode) ?? LocationMode.manual.rawValue
+        self.locationMode = LocationMode(rawValue: rawLocMode) ?? .manual
+        self.gpsConsentGranted = defaults.bool(forKey: Keys.gpsConsentGranted)
 
         if let sumData = defaults.data(forKey: Keys.lastWeatherSummary),
            let decoded = try? JSONDecoder().decode(WeatherSummary.self, from: sumData) {
@@ -147,13 +186,64 @@ final class AppSettingsStore {
     }
 
     func selectCity(_ location: SavedLocation) async {
+        locationMode = .manual
         savedLocation = location
+        manualLocationBackup = location
         lastWeatherSummary = nil
         lastSyncError = nil
         lockedPresetId = nil
         enabled = true
         reconcilePollingTimer()
         await syncWeatherNow(forceWallpaperUpdate: true)
+    }
+
+    func enableAndSyncGPS(locationService: LocationService) async {
+        isLocatingGPS = true
+        lastSyncError = nil
+        defer { isLocatingGPS = false }
+
+        do {
+            let coords = try await locationService.requestCoarseCoordinates()
+            if locationMode == .manual, let currentManual = savedLocation {
+                manualLocationBackup = currentManual
+            }
+            let gpsLoc = SavedLocation(
+                name: "Device Location",
+                admin1: "",
+                country: "",
+                latitude: coords.latitude,
+                longitude: coords.longitude
+            )
+            gpsConsentGranted = true
+            locationMode = .gps
+            savedLocation = gpsLoc
+            lastWeatherSummary = nil
+            lockedPresetId = nil
+            enabled = true
+            reconcilePollingTimer()
+            await syncWeatherNow(forceWallpaperUpdate: true)
+        } catch {
+            lastSyncError = error.localizedDescription
+        }
+    }
+
+    func switchToManualCity() async {
+        let wasGPS = locationMode == .gps
+        locationMode = .manual
+        lastSyncError = nil
+        if wasGPS {
+            savedLocation = manualLocationBackup
+            lastWeatherSummary = nil
+            reconcilePollingTimer()
+            if wantsScheduledSync {
+                await syncWeatherNow(forceWallpaperUpdate: true)
+            }
+        }
+    }
+
+    func disableGPSAndClearCoordinates() async {
+        gpsConsentGranted = false
+        await switchToManualCity()
     }
 
     func unlockOrResume() async {

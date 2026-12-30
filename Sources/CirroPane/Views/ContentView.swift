@@ -7,6 +7,8 @@ struct ContentView: View {
 
     @State private var selectedFilter: PresetFilter = .all
     @State private var showQuickAppearance = false
+    @State private var showGPSConsent = false
+    @State private var locationService = LocationService()
     @State private var cityQuery = ""
     @State private var cityResults: [SavedLocation] = []
     @State private var isSearchingCities = false
@@ -165,7 +167,8 @@ struct ContentView: View {
             return "Mode: Manual Lock (static wallpaper, polling paused)"
         }
         if store.savedLocation != nil {
-            return "Mode: Live Weather Auto-Sync (every \(store.refreshIntervalMinutes) min)"
+            let source = store.locationMode == .gps ? "Device GPS" : "Manual City"
+            return "Mode: Live Auto-Sync via \(source) (every \(store.refreshIntervalMinutes) min)"
         }
         return "Mode: Active (static wallpaper)"
     }
@@ -193,47 +196,117 @@ struct ContentView: View {
             }
 
             HStack(spacing: 10) {
-                ZStack(alignment: .leading) {
-                    if cityQuery.isEmpty {
-                        Text("Enter city (e.g. Melbourne)")
-                            .font(.system(size: 16))
-                            .foregroundStyle(palette.foreground)
-                            .padding(.horizontal, 12)
-                            .allowsHitTesting(false)
+                let isManual = store.locationMode == .manual
+                Button(tickPrefixed("Manual City", isSelected: isManual)) {
+                    showGPSConsent = false
+                    localSearchError = nil
+                    Task { await store.switchToManualCity() }
+                }
+                .buttonStyle(MonochromeButtonStyle(isSelected: isManual))
+
+                let isGPS = store.locationMode == .gps
+                Button(tickPrefixed("Device Location (GPS)", isSelected: isGPS)) {
+                    localSearchError = nil
+                    if store.gpsConsentGranted {
+                        Task { await store.enableAndSyncGPS(locationService: locationService) }
+                    } else {
+                        showGPSConsent = true
                     }
-                    TextField("", text: $cityQuery)
-                        .textFieldStyle(.plain)
+                }
+                .buttonStyle(MonochromeButtonStyle(isSelected: isGPS))
+                .disabled(store.isLocatingGPS)
+            }
+
+            if showGPSConsent {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Device Location Consent")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(palette.foreground)
+                    Text("CirroPane asks macOS CoreLocation for your coarse device location, rounds coordinates to 0.01° (~1.1 km), and sends only those coarse coordinates to Open-Meteo for live weather. CirroPane has no servers of its own; Open-Meteo receives standard HTTPS metadata including IP address under its terms.")
                         .font(.system(size: 16))
                         .foregroundStyle(palette.foreground)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .onSubmit {
-                            Task { await performCitySearch() }
+                    HStack(spacing: 10) {
+                        Button(store.isLocatingGPS ? "Locating…" : "Allow Device Location") {
+                            showGPSConsent = false
+                            Task { await store.enableAndSyncGPS(locationService: locationService) }
                         }
+                        .buttonStyle(MonochromeButtonStyle(isSelected: false))
+                        .disabled(store.isLocatingGPS)
+
+                        Button("Cancel") {
+                            showGPSConsent = false
+                        }
+                        .buttonStyle(MonochromeButtonStyle(isSelected: false))
+                    }
                 }
-                .background(palette.background)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(palette.border, lineWidth: 2)
                 )
-
-                Button(isSearchingCities ? "Searching…" : "Search") {
-                    Task { await performCitySearch() }
-                }
-                .buttonStyle(MonochromeButtonStyle(isSelected: false))
-                .disabled(isSearchingCities)
             }
 
-            if !cityResults.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(cityResults) { loc in
-                        Button(String(format: "%@ (%.2f, %.2f)", loc.displayLabel, loc.latitude, loc.longitude)) {
-                            cityResults = []
-                            cityQuery = ""
-                            localSearchError = nil
-                            Task { await store.selectCity(loc) }
+            if store.locationMode == .gps {
+                HStack(spacing: 10) {
+                    Button(store.isLocatingGPS ? "Locating…" : "Update Device Location Now") {
+                        localSearchError = nil
+                        Task { await store.enableAndSyncGPS(locationService: locationService) }
+                    }
+                    .buttonStyle(MonochromeButtonStyle(isSelected: false))
+                    .disabled(store.isLocatingGPS)
+
+                    Button("Disable GPS & Clear Coordinates") {
+                        showGPSConsent = false
+                        localSearchError = nil
+                        Task { await store.disableGPSAndClearCoordinates() }
+                    }
+                    .buttonStyle(MonochromeButtonStyle(isSelected: false))
+                }
+            } else {
+                HStack(spacing: 10) {
+                    ZStack(alignment: .leading) {
+                        if cityQuery.isEmpty {
+                            Text("Enter city (e.g. Melbourne)")
+                                .font(.system(size: 16))
+                                .foregroundStyle(palette.foreground)
+                                .padding(.horizontal, 12)
+                                .allowsHitTesting(false)
                         }
-                        .buttonStyle(MonochromeButtonStyle(isSelected: false, fillWidth: true))
+                        TextField("", text: $cityQuery)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 16))
+                            .foregroundStyle(palette.foreground)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .onSubmit {
+                                Task { await performCitySearch() }
+                            }
+                    }
+                    .background(palette.background)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(palette.border, lineWidth: 2)
+                    )
+
+                    Button(isSearchingCities ? "Searching…" : "Search") {
+                        Task { await performCitySearch() }
+                    }
+                    .buttonStyle(MonochromeButtonStyle(isSelected: false))
+                    .disabled(isSearchingCities)
+                }
+
+                if !cityResults.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(cityResults) { loc in
+                            Button(String(format: "%@ (%.2f, %.2f)", loc.displayLabel, loc.latitude, loc.longitude)) {
+                                cityResults = []
+                                cityQuery = ""
+                                localSearchError = nil
+                                Task { await store.selectCity(loc) }
+                            }
+                            .buttonStyle(MonochromeButtonStyle(isSelected: false, fillWidth: true))
+                        }
                     }
                 }
             }

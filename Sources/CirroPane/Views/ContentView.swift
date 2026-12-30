@@ -7,6 +7,10 @@ struct ContentView: View {
 
     @State private var selectedFilter: PresetFilter = .all
     @State private var showQuickAppearance = false
+    @State private var cityQuery = ""
+    @State private var cityResults: [SavedLocation] = []
+    @State private var isSearchingCities = false
+    @State private var localSearchError: String?
 
     private var palette: MonochromePalette { MonochromePalette(colorScheme: colorScheme) }
 
@@ -36,6 +40,7 @@ struct ContentView: View {
                 }
 
                 statusCard
+                weatherSyncCard
                 filterSection
                 presetGrid
             }
@@ -107,7 +112,7 @@ struct ContentView: View {
             Text(store.enabled ? store.activePreset.label : "macOS Default / Previous Wallpaper")
                 .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(palette.foreground)
-            Text(store.enabled ? "Mode: Manual Static Wallpaper (all connected displays)" : "Mode: Paused")
+            Text(modeSubtitle)
                 .font(.system(size: 16))
                 .foregroundStyle(palette.foreground)
 
@@ -129,6 +134,18 @@ struct ContentView: View {
                     WallpaperManager.restorePreviousWallpaper(store: store)
                 }
                 .buttonStyle(MonochromeButtonStyle(isSelected: isRestored))
+
+                if !store.enabled {
+                    Button(store.savedLocation != nil ? "Resume Live Weather Sync" : "Resume CirroPane") {
+                        Task { await store.unlockOrResume() }
+                    }
+                    .buttonStyle(MonochromeButtonStyle(isSelected: false))
+                } else if store.lockedPresetId != nil {
+                    Button("Unlock & Sync Live Weather") {
+                        Task { await store.unlockOrResume() }
+                    }
+                    .buttonStyle(MonochromeButtonStyle(isSelected: false))
+                }
             }
             .padding(.top, 4)
         }
@@ -140,9 +157,156 @@ struct ContentView: View {
         )
     }
 
+    private var modeSubtitle: String {
+        if !store.enabled {
+            return "Mode: Paused (scheduled polling stopped)"
+        }
+        if store.lockedPresetId != nil {
+            return "Mode: Manual Lock (static wallpaper, polling paused)"
+        }
+        if store.savedLocation != nil {
+            return "Mode: Live Weather Auto-Sync (every \(store.refreshIntervalMinutes) min)"
+        }
+        return "Mode: Active (static wallpaper)"
+    }
+
+    private var weatherSyncCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Live Weather Sync (Open-Meteo)")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(palette.foreground)
+
+            Text(weatherSummaryLine)
+                .font(.system(size: 16))
+                .foregroundStyle(palette.foreground)
+
+            if let err = localSearchError ?? store.lastSyncError, !err.isEmpty {
+                Text(err)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(palette.foreground)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(palette.border, lineWidth: 2)
+                    )
+            }
+
+            HStack(spacing: 10) {
+                ZStack(alignment: .leading) {
+                    if cityQuery.isEmpty {
+                        Text("Enter city (e.g. Melbourne)")
+                            .font(.system(size: 16))
+                            .foregroundStyle(palette.foreground)
+                            .padding(.horizontal, 12)
+                            .allowsHitTesting(false)
+                    }
+                    TextField("", text: $cityQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 16))
+                        .foregroundStyle(palette.foreground)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .onSubmit {
+                            Task { await performCitySearch() }
+                        }
+                }
+                .background(palette.background)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(palette.border, lineWidth: 2)
+                )
+
+                Button(isSearchingCities ? "Searching…" : "Search") {
+                    Task { await performCitySearch() }
+                }
+                .buttonStyle(MonochromeButtonStyle(isSelected: false))
+                .disabled(isSearchingCities)
+            }
+
+            if !cityResults.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(cityResults) { loc in
+                        Button(String(format: "%@ (%.2f, %.2f)", loc.displayLabel, loc.latitude, loc.longitude)) {
+                            cityResults = []
+                            cityQuery = ""
+                            localSearchError = nil
+                            Task { await store.selectCity(loc) }
+                        }
+                        .buttonStyle(MonochromeButtonStyle(isSelected: false, fillWidth: true))
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button(store.isSyncingWeather ? "Refreshing…" : "Refresh Weather Now") {
+                    localSearchError = nil
+                    Task { await store.syncWeatherNow(forceWallpaperUpdate: true) }
+                }
+                .buttonStyle(MonochromeButtonStyle(isSelected: false))
+                .disabled(store.isSyncingWeather)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Auto-Refresh Interval")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(palette.foreground)
+                HStack(spacing: 10) {
+                    ForEach(AppSettingsStore.allowedIntervals, id: \.self) { minutes in
+                        let isActive = store.refreshIntervalMinutes == minutes
+                        Button(tickPrefixed("\(minutes) min", isSelected: isActive)) {
+                            store.refreshIntervalMinutes = minutes
+                        }
+                        .buttonStyle(MonochromeButtonStyle(isSelected: isActive))
+                    }
+                }
+            }
+
+            Text("Weather data by Open-Meteo.com (CC BY 4.0). Coordinates are rounded to 0.01° (~1.1 km); Open-Meteo receives standard HTTPS metadata including IP address under its terms.")
+                .font(.system(size: 16))
+                .foregroundStyle(palette.foreground)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(palette.border, lineWidth: 2)
+        )
+    }
+
+    private var weatherSummaryLine: String {
+        guard let loc = store.savedLocation else {
+            return "No city selected yet. Search a city below to enable live weather sync."
+        }
+        if let summary = store.lastWeatherSummary {
+            let preset = WeatherPreset.preset(for: summary.resolvedPresetId)
+            let time = summary.fetchedAt.formatted(date: .omitted, time: .shortened)
+            return "\(loc.displayLabel): \(summary.temperatureC)°C, wind \(summary.windSpeedKmh) km/h (\(preset.label)) · Updated \(time)"
+        }
+        return "City: \(loc.displayLabel) (waiting for first sync)"
+    }
+
+    private func performCitySearch() async {
+        localSearchError = nil
+        cityResults = []
+        isSearchingCities = true
+        defer { isSearchingCities = false }
+
+        do {
+            let results = try await OpenMeteoClient.searchCities(rawQuery: cityQuery)
+            if results.isEmpty {
+                localSearchError = "No matching cities found for \"\(cityQuery.trimmingCharacters(in: .whitespacesAndNewlines))\"."
+            } else {
+                cityResults = results
+            }
+        } catch {
+            localSearchError = error.localizedDescription
+        }
+    }
+
     private var filterSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Preview & Apply Static Weather Wallpaper")
+            Text("Preview & Lock Static Weather Wallpaper")
                 .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(palette.foreground)
             HStack(spacing: 10) {
@@ -162,7 +326,7 @@ struct ContentView: View {
             ForEach(filteredPresets) { preset in
                 let isSelected = store.enabled && store.activePreset.id == preset.id
                 Button(tickPrefixed(preset.label, isSelected: isSelected)) {
-                    WallpaperManager.apply(preset: preset, store: store)
+                    WallpaperManager.apply(preset: preset, store: store, lockManual: true)
                 }
                 .buttonStyle(MonochromeButtonStyle(isSelected: isSelected, fillWidth: true))
             }

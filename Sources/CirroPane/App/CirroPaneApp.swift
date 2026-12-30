@@ -25,6 +25,10 @@ struct CirroPaneApp: App {
                 .frame(minWidth: 560, minHeight: 520)
                 .onAppear {
                     store.applySystemAppearance()
+                    store.reconcilePollingTimer()
+                    if store.wantsScheduledSync {
+                        Task { await store.syncWeatherNow(forceWallpaperUpdate: false) }
+                    }
                 }
         }
         .defaultSize(width: 760, height: 640)

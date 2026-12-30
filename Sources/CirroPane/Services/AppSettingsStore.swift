@@ -12,9 +12,16 @@ final class AppSettingsStore {
         static let appearanceMode = "cirropane.appearanceMode"
         static let previousWallpapers = "cirropane.previousWallpapers"
         static let mainWindowFrame = "cirropane.windowFrame.main"
+        static let savedLocation = "cirropane.savedLocation"
+        static let lastWeatherSummary = "cirropane.lastWeatherSummary"
+        static let refreshIntervalMinutes = "cirropane.refreshIntervalMinutes"
     }
 
+    static let allowedIntervals = [15, 30, 60]
+
     private let defaults = UserDefaults.standard
+    private var pollingTimer: Timer?
+    private var scheduledIntervalMinutes: Int?
 
     var enabled: Bool {
         didSet { defaults.set(enabled, forKey: Keys.enabled) }
@@ -35,7 +42,36 @@ final class AppSettingsStore {
         }
     }
 
+    var savedLocation: SavedLocation? {
+        didSet {
+            if let loc = savedLocation, let data = try? JSONEncoder().encode(loc) {
+                defaults.set(data, forKey: Keys.savedLocation)
+            } else {
+                defaults.removeObject(forKey: Keys.savedLocation)
+            }
+        }
+    }
+
+    var lastWeatherSummary: WeatherSummary? {
+        didSet {
+            if let sum = lastWeatherSummary, let data = try? JSONEncoder().encode(sum) {
+                defaults.set(data, forKey: Keys.lastWeatherSummary)
+            } else {
+                defaults.removeObject(forKey: Keys.lastWeatherSummary)
+            }
+        }
+    }
+
+    var refreshIntervalMinutes: Int {
+        didSet {
+            defaults.set(refreshIntervalMinutes, forKey: Keys.refreshIntervalMinutes)
+            reconcilePollingTimer()
+        }
+    }
+
     var statusMessage: String?
+    var lastSyncError: String?
+    var isSyncingWeather = false
 
     init() {
         if defaults.object(forKey: Keys.enabled) == nil {
@@ -45,18 +81,37 @@ final class AppSettingsStore {
         }
         let savedActive = defaults.string(forKey: Keys.activePresetId) ?? "clear-day"
         self.activePresetId = WeatherPreset.preset(for: savedActive).id
+
         if let savedLocked = defaults.string(forKey: Keys.lockedPresetId),
            WeatherPreset.all.contains(where: { $0.id == savedLocked }) {
             self.lockedPresetId = savedLocked
         } else {
             self.lockedPresetId = nil
         }
+
         let savedMode = defaults.string(forKey: Keys.appearanceMode) ?? AppearanceMode.auto.rawValue
         self.appearanceMode = AppearanceMode(rawValue: savedMode) ?? .auto
+
+        if let locData = defaults.data(forKey: Keys.savedLocation),
+           let decoded = try? JSONDecoder().decode(SavedLocation.self, from: locData) {
+            self.savedLocation = decoded
+        }
+
+        if let sumData = defaults.data(forKey: Keys.lastWeatherSummary),
+           let decoded = try? JSONDecoder().decode(WeatherSummary.self, from: sumData) {
+            self.lastWeatherSummary = decoded
+        }
+
+        let storedInterval = defaults.integer(forKey: Keys.refreshIntervalMinutes)
+        self.refreshIntervalMinutes = Self.allowedIntervals.contains(storedInterval) ? storedInterval : 30
     }
 
     var activePreset: WeatherPreset {
         WeatherPreset.preset(for: lockedPresetId ?? activePresetId)
+    }
+
+    var wantsScheduledSync: Bool {
+        enabled && lockedPresetId == nil && savedLocation != nil
     }
 
     func applySystemAppearance() {
@@ -67,6 +122,89 @@ final class AppSettingsStore {
             NSApp?.appearance = NSAppearance(named: .darkAqua)
         case .auto:
             NSApp?.appearance = nil
+        }
+    }
+
+    func reconcilePollingTimer() {
+        guard wantsScheduledSync else {
+            pollingTimer?.invalidate()
+            pollingTimer = nil
+            scheduledIntervalMinutes = nil
+            return
+        }
+        if pollingTimer != nil && scheduledIntervalMinutes == refreshIntervalMinutes {
+            return
+        }
+        pollingTimer?.invalidate()
+        scheduledIntervalMinutes = refreshIntervalMinutes
+        let seconds = TimeInterval(refreshIntervalMinutes * 60)
+        pollingTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.wantsScheduledSync else { return }
+                await self.syncWeatherNow(forceWallpaperUpdate: false)
+            }
+        }
+    }
+
+    func selectCity(_ location: SavedLocation) async {
+        savedLocation = location
+        lastWeatherSummary = nil
+        lastSyncError = nil
+        lockedPresetId = nil
+        enabled = true
+        reconcilePollingTimer()
+        await syncWeatherNow(forceWallpaperUpdate: true)
+    }
+
+    func unlockOrResume() async {
+        lockedPresetId = nil
+        enabled = true
+        lastSyncError = nil
+        reconcilePollingTimer()
+        if savedLocation != nil {
+            await syncWeatherNow(forceWallpaperUpdate: true)
+            if lastSyncError != nil {
+                WallpaperManager.apply(preset: activePreset, store: self, lockManual: false)
+            }
+        } else {
+            WallpaperManager.apply(preset: activePreset, store: self, lockManual: false)
+        }
+    }
+
+    func syncWeatherNow(forceWallpaperUpdate: Bool) async {
+        guard let targetLocation = savedLocation else {
+            lastSyncError = "No city selected yet. Search and select a city to enable live weather sync."
+            return
+        }
+
+        isSyncingWeather = true
+        defer { isSyncingWeather = false }
+
+        do {
+            let summary = try await OpenMeteoClient.fetchCurrentWeather(
+                latitude: targetLocation.latitude,
+                longitude: targetLocation.longitude
+            )
+            // Drop stale response if user changed city while request was in flight
+            guard savedLocation?.latitude == targetLocation.latitude,
+                  savedLocation?.longitude == targetLocation.longitude else {
+                return
+            }
+            lastWeatherSummary = summary
+            lastSyncError = nil
+
+            if enabled && lockedPresetId == nil {
+                let resolved = WeatherPreset.preset(for: summary.resolvedPresetId)
+                if forceWallpaperUpdate || activePresetId != resolved.id {
+                    WallpaperManager.apply(preset: resolved, store: self, lockManual: false)
+                }
+            }
+        } catch {
+            guard savedLocation?.latitude == targetLocation.latitude,
+                  savedLocation?.longitude == targetLocation.longitude else {
+                return
+            }
+            lastSyncError = error.localizedDescription
         }
     }
 

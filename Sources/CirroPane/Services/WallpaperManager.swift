@@ -18,13 +18,12 @@ enum WallpaperManager {
         ) {
             return bundled
         }
-        // Fallback for running unbundled via `swift run` during development
         let devPath = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("Resources/Wallpapers/\(preset.wallpaperFilename)")
         return FileManager.default.fileExists(atPath: devPath.path) ? devPath : nil
     }
 
-    static func apply(preset: WeatherPreset, store: AppSettingsStore) {
+    static func apply(preset: WeatherPreset, store: AppSettingsStore, lockManual: Bool) {
         guard let imageURL = wallpaperURL(for: preset) else {
             store.statusMessage = "Static wallpaper asset not found for \(preset.label)."
             return
@@ -52,8 +51,11 @@ enum WallpaperManager {
 
         store.enabled = true
         store.activePresetId = preset.id
-        store.lockedPresetId = preset.id
+        if lockManual {
+            store.lockedPresetId = preset.id
+        }
         store.statusMessage = "Applied static wallpaper \"\(preset.label)\" across \(appliedCount) display\(appliedCount == 1 ? "" : "s")."
+        store.reconcilePollingTimer()
     }
 
     static func restorePreviousWallpaper(store: AppSettingsStore) {
@@ -76,7 +78,7 @@ enum WallpaperManager {
         }
 
         store.enabled = false
-        store.lockedPresetId = nil
+        store.reconcilePollingTimer()
         if restoredCount > 0 {
             store.statusMessage = "Restored your previous macOS Desktop wallpaper across \(restoredCount) display\(restoredCount == 1 ? "" : "s")."
         } else {

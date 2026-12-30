@@ -65,10 +65,31 @@ struct CirroPaneApp: App {
                     store.toggleLaunchAtLogin()
                 }
             }
+
+            CommandGroup(replacing: .help) {
+                Button("Search Help") {
+                    store.selectedHelpTopic = .all
+                    store.focusHelpSearchToken += 1
+                    openWindow(id: "help")
+                }
+                Divider()
+                ForEach(HelpTopicID.alphabeticalSections) { topic in
+                    Button(topic.title) {
+                        store.selectedHelpTopic = topic
+                        openWindow(id: "help")
+                    }
+                }
+            }
         }
 
         Window("Settings", id: "settings") {
             SettingsView(store: store)
+                .frame(minWidth: 560, minHeight: 520)
+        }
+        .defaultSize(width: 760, height: 640)
+
+        Window("Help", id: "help") {
+            HelpView(store: store)
                 .frame(minWidth: 560, minHeight: 520)
         }
         .defaultSize(width: 760, height: 640)

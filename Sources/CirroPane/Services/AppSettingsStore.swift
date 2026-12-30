@@ -71,6 +71,8 @@ final class AppSettingsStore {
     var listeningShortcutAction: ShortcutAction?
     var shortcutStatusMessage: String?
     var isSettingsWindowVisible = false
+    var selectedHelpTopic: HelpTopicID = .all
+    var focusHelpSearchToken: Int = 0
 
     var savedLocation: SavedLocation? {
         didSet {

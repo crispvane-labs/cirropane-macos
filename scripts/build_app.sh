@@ -5,8 +5,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 APP_NAME="CirroPane"
+BRIDGE_NAME="CirroPaneBridge"
 BUNDLE_ID="com.crispvanelabs.cirropane.macos"
-VERSION="0.1.0"
+VERSION="1.0.0"
 BUILD_NUM="1"
 
 swift build -c release --arch arm64
@@ -21,7 +22,8 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RES_DIR/Wallpapers"
 
 cp "$BIN_DIR/$APP_NAME" "$MACOS_DIR/$APP_NAME"
-chmod +x "$MACOS_DIR/$APP_NAME"
+cp "$BIN_DIR/$BRIDGE_NAME" "$MACOS_DIR/$BRIDGE_NAME"
+chmod +x "$MACOS_DIR/$APP_NAME" "$MACOS_DIR/$BRIDGE_NAME"
 
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 cp "$ROOT_DIR/Resources/PrivacyInfo.xcprivacy" "$RES_DIR/PrivacyInfo.xcprivacy"
@@ -66,3 +68,4 @@ codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 
 echo "Built: $APP_DIR"
 lipo -info "$MACOS_DIR/$APP_NAME"
+lipo -info "$MACOS_DIR/$BRIDGE_NAME"

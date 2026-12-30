@@ -28,6 +28,7 @@ final class AppSettingsStore {
         static let gpsConsentGranted = "cirropane.gpsConsentGranted"
         static let lastWeatherSummary = "cirropane.lastWeatherSummary"
         static let refreshIntervalMinutes = "cirropane.refreshIntervalMinutes"
+        static let firefoxBridgeEnabled = "cirropane.firefoxBridgeEnabled"
     }
 
     static let allowedIntervals = [15, 30, 60]
@@ -73,6 +74,8 @@ final class AppSettingsStore {
     var isSettingsWindowVisible = false
     var selectedHelpTopic: HelpTopicID = .all
     var focusHelpSearchToken: Int = 0
+    var firefoxBridgeEnabled = false
+    var firefoxBridgeStatus: String?
 
     var savedLocation: SavedLocation? {
         didSet {
@@ -175,6 +178,8 @@ final class AppSettingsStore {
         // Sync Launch App at Login from SMAppService + persisted fallback
         let smEnabled = SMAppService.mainApp.status == .enabled
         self.launchAtLogin = smEnabled || defaults.bool(forKey: Keys.launchAtLogin)
+
+        self.firefoxBridgeEnabled = FirefoxBridgeManager.isHostManifestInstalled && defaults.bool(forKey: Keys.firefoxBridgeEnabled)
 
         if let savedMain = loadSavedWindowFrame(for: "main") {
             self.liveMainWindowSize = savedMain.size
@@ -369,8 +374,40 @@ final class AppSettingsStore {
         }
     }
 
+    func enableFirefoxBridge() {
+        switch FirefoxBridgeManager.installHostManifest(store: self) {
+        case .success(let msg):
+            firefoxBridgeEnabled = true
+            defaults.set(true, forKey: Keys.firefoxBridgeEnabled)
+            firefoxBridgeStatus = msg
+        case .failure(let err):
+            firefoxBridgeEnabled = false
+            defaults.set(false, forKey: Keys.firefoxBridgeEnabled)
+            firefoxBridgeStatus = "Could not enable Firefox Sync Bridge: \(err.localizedDescription)"
+        }
+    }
+
+    func disableFirefoxBridge() {
+        switch FirefoxBridgeManager.removeHostManifest() {
+        case .success(let msg):
+            firefoxBridgeEnabled = false
+            defaults.set(false, forKey: Keys.firefoxBridgeEnabled)
+            firefoxBridgeStatus = msg
+        case .failure(let err):
+            firefoxBridgeStatus = "Could not remove Firefox Sync Bridge: \(err.localizedDescription)"
+        }
+    }
+
+    func syncFirefoxBridgeStateIfEnabled() {
+        guard firefoxBridgeEnabled else { return }
+        try? FirefoxBridgeManager.writeBridgeState(enabled: enabled, presetId: activePreset.id)
+    }
+
     func resetAllSettings() {
         WallpaperManager.restorePreviousWallpaper(store: self)
+        if firefoxBridgeEnabled {
+            disableFirefoxBridge()
+        }
         appearanceMode = .auto
         setLaunchAtLogin(false)
         customShortcuts = [:]

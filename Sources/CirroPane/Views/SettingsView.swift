@@ -18,6 +18,7 @@ struct SettingsView: View {
                 loginCard
                 shortcutMappingCard
                 refreshCard
+                firefoxBridgeCard
                 resetCard
             }
             .padding(20)
@@ -193,6 +194,49 @@ struct SettingsView: View {
                     }
                     .buttonStyle(MonochromeButtonStyle(isSelected: isActive))
                 }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(palette.border, lineWidth: 2)
+        )
+    }
+
+    private var firefoxBridgeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Optional Firefox Sync Bridge")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(palette.foreground)
+            Text("Optionally registers a local Firefox Native Messaging host so Firefox can mirror this Mac app's active static weather state. Standalone macOS Desktop wallpapers work with or without this bridge.")
+                .font(.system(size: 16))
+                .foregroundStyle(palette.foreground)
+
+            HStack(spacing: 10) {
+                Button(tickPrefixed(store.firefoxBridgeEnabled ? "Firefox Sync Bridge Enabled" : "Enable Firefox Sync Bridge", isSelected: store.firefoxBridgeEnabled)) {
+                    store.enableFirefoxBridge()
+                }
+                .buttonStyle(MonochromeButtonStyle(isSelected: store.firefoxBridgeEnabled))
+
+                if store.firefoxBridgeEnabled {
+                    Button("Disable & Remove Firefox Bridge") {
+                        store.disableFirefoxBridge()
+                    }
+                    .buttonStyle(MonochromeButtonStyle(isSelected: false))
+                }
+            }
+
+            if let msg = store.firefoxBridgeStatus, !msg.isEmpty {
+                Text(msg)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.foreground)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(palette.border, lineWidth: 2)
+                    )
             }
         }
         .padding(14)

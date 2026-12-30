@@ -56,6 +56,7 @@ enum WallpaperManager {
         }
         store.statusMessage = "Applied static wallpaper \"\(preset.label)\" across \(appliedCount) display\(appliedCount == 1 ? "" : "s")."
         store.reconcilePollingTimer()
+        store.syncFirefoxBridgeStateIfEnabled()
     }
 
     static func restorePreviousWallpaper(store: AppSettingsStore) {
@@ -79,6 +80,7 @@ enum WallpaperManager {
 
         store.enabled = false
         store.reconcilePollingTimer()
+        store.syncFirefoxBridgeStateIfEnabled()
         if restoredCount > 0 {
             store.statusMessage = "Restored your previous macOS Desktop wallpaper across \(restoredCount) display\(restoredCount == 1 ? "" : "s")."
         } else {

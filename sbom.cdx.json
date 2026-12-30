@@ -1,0 +1,26 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-30T00:00:00Z",
+    "component": {
+      "type": "application",
+      "name": "CirroPane for macOS",
+      "version": "1.0.0",
+      "description": "Standalone native Apple silicon macOS SwiftUI app syncing Desktop wallpapers (and optional Firefox Native Messaging bridge) to live weather using static zero-animation images.",
+      "licenses": [{ "license": { "id": "MIT" } }]
+    }
+  },
+  "components": [],
+  "services": [
+    {
+      "name": "Open-Meteo Forecast & Geocoding API",
+      "endpoints": [
+        "https://api.open-meteo.com/v1/forecast",
+        "https://geocoding-api.open-meteo.com/v1/search"
+      ],
+      "authenticated": false
+    }
+  ]
+}
